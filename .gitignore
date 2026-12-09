@@ -1,7 +1,6 @@
 # --- gem5 upstream source tree (6+ GB clone with its own .git) ---
 # Do NOT vendor gem5. See README for the exact version/commit to check out.
 gem5/
-resource/
 
 # --- runtime logs ---
 logs/
@@ -9,6 +8,9 @@ logs/
 
 # --- compiled RISC-V binaries (rebuildable from attack/src) ---
 attack/bin/
+
+# --- paper ---
+resource/
 
 # --- object/temp build files ---
 *.o
