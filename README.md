@@ -1,12 +1,22 @@
 # Evict+Spec+Time on RISC-V — gem5 Reproduction
 
 A gem5-based reproduction and microarchitectural analysis of the cache-timing
-attack from **Khan et al., "Evict+Spec+Time on RISC-V: Gem5-Based Implementation
-and Microarchitectural Analysis," DSD 2025.**
+attack from:
+
+> **M. Khan, M. Mushtaq, R. Pacalet, L. Apvrille,**
+> *"Evict+Spec+Time on RISC-V: Gem5-Based Implementation and Microarchitectural
+> Analysis,"* 28th Euromicro Conference on Digital System Design (**DSD 2025**),
+> Salerno, Italy. DOI [10.1109/DSD67783.2025.00045](https://doi.org/10.1109/DSD67783.2025.00045) ·
+> open PDF: [HAL hal-05176064](https://hal-lirmm.ccsd.cnrs.fr/COMELEC/hal-05176064v1)
 
 The attack recovers an AES-128 T-table key via cache-timing side channels on a
-RISC-V out-of-order core, using the Zicbom `cbo.flush` instruction for cache-line
-eviction and `rdcycle` for timing.
+RISC-V out-of-order core, using the non-privileged Zicbom `cbo.flush` instruction
+for cache-line eviction and `rdcycle` for timing. The paper itself is a *port +
+analysis* of the x86 Evict+Spec+Time attack (Cheng et al., TCHES 2024); its new
+contribution is doing it on RISC-V and using gem5's cycle-level simulation to
+observe the microarchitectural mechanism.
+
+---
 
 ## Repository layout
 
@@ -24,18 +34,105 @@ resource/
 > **gem5 itself is not vendored here** (it is a multi-GB upstream tree with its
 > own git history). See *Prerequisites*.
 
-## Prerequisites
+---
 
-- **gem5** v26.0.0.0 (develop branch, commit `9d36889`), built for RISC-V:
-  ```bash
-  git clone https://github.com/gem5/gem5.git
-  cd gem5 && git checkout 9d36889
-  scons build/RISCV/gem5.opt -j<N>
-  ```
-- **RISC-V cross-toolchain** (Ubuntu): `sudo apt install gcc-riscv64-linux-gnu`
-  (GCC 13.3; confirmed to assemble `cbo.flush` with `-march=rv64gc_zicbom`).
+## Paper reference: configuration, setup & methodology
 
-## Build the attack/victim binaries
+### The attack in three steps (paper Fig. 1)
+
+1. **Evict** — use `cbo.flush` to evict the targeted cache line so the victim's
+   next access to it must miss.
+2. **Spec** — deliberately flood out-of-order/speculative resources (reorder
+   buffer, reservation stations) so the core *cannot* hide the cache-miss latency
+   by overlapping it with other work. This is the key difference from classic
+   Evict+Time.
+3. **Time** — measure the victim's (AES) execution cycles with `rdcycle`. Fast =
+   the miss was resolved early / line not accessed; slow = the miss propagated
+   deep into the pipeline, meaning the target line *was* accessed.
+
+Key recovery: monitor first-round line 0; `key_byte_MSB = plaintext_MSB XOR
+monitored_line_index`, repeated across all four T-tables.
+
+### gem5 configuration (paper Table I)
+
+| Parameter       | Value                              |
+| --------------- | ---------------------------------- |
+| ISA             | RISC-V                             |
+| CPU model       | **O3CPU** (out-of-order)           |
+| L1 I/D-cache    | 32 KB each (split, private)        |
+| L2 cache        | 256 KB (shared)                    |
+| Cache line size | 64 bytes                           |
+| Kernel          | `riscv-bootloader-vmlinux-5.10`    |
+
+This cache configuration mirrors embedded RISC-V cores such as the SiFive
+U54-MC, so cache-contention behavior stays close to real hardware. **O3CPU is
+mandatory** — `TimingSimpleCPU` is in-order with no speculation and cannot create
+the ROB/reservation-station contention the attack relies on.
+
+### Toolchain & workflow (paper Fig. 3)
+
+RISC-V GNU toolchain (cross-compile) + Linux image + gem5 **full-system** mode +
+Python for statistical analysis. Workflow: prepare disk image → boot kernel → run
+attack simulation → analyze microarchitectural components. Attack binaries are
+compiled with `-march=rv64gc_zicbom` to enable the CBO cache-management
+instructions, then placed into a modified Linux image.
+
+### Analysis methodology
+
+- **Key recovery:** Pearson correlation per key guess vs. number of ciphertexts
+  (paper Fig. 4, 5).
+- **Microarchitectural analysis:** compare gem5 stats for *benign* (no attack)
+  vs. *attack* runs — L1/L2 misses, L2 tag accesses, ROB full/read/write, branch
+  mispredictions, squashed instructions, IQ-full, memory-order violations,
+  LQ-full.
+
+### Paper's headline results
+
+- **~10× ciphertext savings:** Evict+Spec+Time recovers the key with ~**500**
+  ciphertexts vs. ~**5000** for classic Evict+Time (Fig. 4, 5).
+- **Benign → attack microarchitectural deltas (Table II):**
+
+  | Metric              | Benign  | Attack  | Change    |
+  | ------------------- | ------- | ------- | --------- |
+  | L1 D-cache miss     | 19.4M   | 31.7M   | +63.5%    |
+  | L1 I-cache miss     | 3.2M    | 11.7M   | +260%     |
+  | L2 miss             | 6.0M    | 7.9M    | +32%      |
+  | L2 tag access       | 413.6M  | 749.8M  | +81%      |
+  | ROB full events     | 97.5K   | 2.8M    | ~2780×    |
+  | ROB reads           | 609M    | 7.2B    | +1082%    |
+  | ROB writes          | 581.6M  | 11.2B   | +1818%    |
+  | Branch mispredict   | 2.7M    | 10.2M   | +285%     |
+  | Squashed instr.     | 890K    | 9.4M    | +960%     |
+  | IQ full events      | 3.4M    | 202.2M  | +5773%    |
+  | Memory order viol.  | 220.7K  | 3.7M    | +1595%    |
+  | LQ full events      | 2.6M    | 60.6M   | +2255%    |
+
+---
+
+## Our reproduction
+
+### Environment
+
+- **Host:** Ubuntu, ARM64 (gem5 cross-simulates RISC-V, so an ARM host is fine).
+- **gem5:** v26.0.0.0 (develop branch, commit `9d36889`), built for RISC-V.
+- **Toolchain:** `gcc-riscv64-linux-gnu` (GCC 13.3), confirmed to assemble
+  `cbo.flush` with `-march=rv64gc_zicbom`.
+- Primary validation in **SE (syscall-emulation) mode** for fast iteration;
+  **FS (full-system) mode** for the faithful paper-matching setup (in progress).
+
+### Prerequisites
+
+```bash
+# gem5
+git clone https://github.com/gem5/gem5.git
+cd gem5 && git checkout 9d36889
+scons build/RISCV/gem5.opt -j<N>
+
+# RISC-V cross-toolchain (Ubuntu)
+sudo apt install gcc-riscv64-linux-gnu
+```
+
+### Build the attack/victim binaries
 
 ```bash
 RV=riscv64-linux-gnu-gcc
@@ -46,18 +143,18 @@ $RV $FLAGS attack/src/flush_timing.c  -o attack/bin/flush_timing
 $RV $FLAGS attack/src/evict_time.c  attack/src/aes_core.c -o attack/bin/evict_time
 $RV $FLAGS attack/src/benign.c      attack/src/aes_core.c -o attack/bin/benign
 $RV $FLAGS attack/src/est_raw.c     attack/src/aes_core.c -o attack/bin/est_raw
-# (evict_time_raw.c, evict_spec_time*.c, aes_ttable.c similarly)
+# evict_time_raw.c, evict_spec_time*.c, aes_ttable.c build similarly
 ```
 
-## Run (syscall-emulation mode)
+### Run (syscall-emulation mode)
 
 ```bash
 GEM5=path/to/gem5/build/RISCV/gem5.opt
 
-# prove cbo.flush executes, measure hit/miss timing
+# prove cbo.flush executes; measure hit/miss timing
 $GEM5 attack/gem5cfg/se_o3.py attack/bin/flush_timing
 
-# Evict+Time key-nibble recovery (target_line, trials)
+# Evict+Time key-nibble recovery  (args: target_line trials)
 $GEM5 attack/gem5cfg/se_o3.py attack/bin/evict_time 0 32
 
 # tunable microarch config (expose ROB/IQ/LQ/SQ)
@@ -65,19 +162,36 @@ $GEM5 attack/gem5cfg/se_o3_tunable.py --cmd=attack/bin/evict_time \
       --opt="0 32" --rob=192 --iq=64 --lq=32 --sq=32
 ```
 
-## Status / findings
+### Experiments we ran
 
-- `cbo.flush` executes in gem5 SE mode under O3 (no trap); eviction confirmed
-  (HIT ≈ 23 cyc, MISS ≈ 57 cyc; threshold ≈ 40).
-- AES-128 T-table victim passes the FIPS-197 known-answer test.
-- Evict+Time baseline recovers the correct key nibble.
-- The paper's ~10× data-efficiency gain of Evict+Spec+Time does **not** reproduce
-  in deterministic single-thread SE mode (documented limitation); the faithful
-  path requires full-system mode with real cross-context contention and system
-  noise. (In progress.)
+| # | Experiment | Source / config | Result (`attack/results/`) |
+|---|-----------|-----------------|----------------------------|
+| 1 | **`cbo.flush` support check** — does gem5 v26 execute Zicbom flush in SE/O3 without trapping? | `zicbom_test.c` | **Yes**, executes cleanly, no decoder patch needed. `zicbom_test/` |
+| 2 | **Hit/miss timing histogram & threshold** | `flush_timing.c` | HIT ≈ 23 cyc, MISS ≈ 57 cyc (+34 cyc eviction signal); **threshold ≈ 40**. `flush_timing/` |
+| 3 | **AES-128 T-table victim KAT** | `aes_core.c/.h`, `aes_ttable.c` | FIPS-197 known-answer test **PASS**. `aes_kat/` |
+| 4 | **Evict+Time baseline key recovery** | `evict_time.c` + `aes_core.c` | Correct key nibble recovered (16 slowest plaintexts → correct high-nibble). `evict_time_L0.*`, `et_rob192.*` |
+| 5 | **Benign vs. attack microarch table** | `benign.c` vs `evict_time` (8192 enc each, ROB=192) | L1D miss +112%, L2 misses 5×, LQ-full 24×; ROB-full/squash/branch-mispredict do **not** rise (those are the *Spec*-step signature, absent without a contention gadget). `microarch_table.json`, `benign_rob192.*`, `et_rob192.*` |
+| 6 | **Data-efficiency curve** (recovery vs. # ciphertexts) | `evict_time_raw.c` + host bootstrap | ≥95% recovery at ~512 ciphertexts; saturates instantly because SE mode is noiseless. `efficiency_curve.json` |
+| 7 | **Contention-gadget attempts (Spec step)** | `evict_spec_time.c`, `evict_spec_time2.c`, `est_raw.c`, tunable ROB/IQ/LQ | **Negative result** (see below). `espec*`, `raw_K*`, `et_rob16.*`, `noise_efficiency.json` |
+| 8 | **Full-system mode boot** (faithful paper setup) | `riscv-ubuntu` FS, O3 + Table I caches | **In progress** — booting RISC-V Ubuntu to recover real cross-context contention + system noise. `fs_boot/` |
+
+### Findings so far
+
+- `cbo.flush` **executes** in gem5 SE mode under O3 (no trap); eviction confirmed.
+- The AES-128 T-table victim passes the FIPS-197 KAT.
+- The Evict+Time baseline recovers the correct key nibble.
+- **Negative result (documented limitation):** the paper's ~10× data-efficiency
+  gain of Evict+Spec+Time does **not** reproduce in deterministic single-thread
+  SE mode. In clean SE there is no fixed external noise floor for the larger
+  *Spec* signal to beat, and any in-thread contention adds its own per-trial
+  variance that outweighs the modest mean-signal gain. The faithful path to the
+  10× requires **full-system mode** with real cross-context contention and system
+  noise (in progress), or real hardware as in Cheng 2024 (x86).
 
 See `attack/report/index.html` for the visual report and `resource/` for the
 detailed study notes.
+
+---
 
 ## Note on the paper PDF
 
