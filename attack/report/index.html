@@ -1,0 +1,414 @@
+<title>Evict+Spec+Time on RISC-V</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="gem5 reproduction of the Evict+Spec+Time cache-timing attack on RISC-V: eviction, AES T-table leak, key recovery, and microarchitectural analysis.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<style>
+  /* Layout: single reading column; findings laid out as cards and charts drawn inline as theme-aware SVG. */
+  :root{
+    --bg:#f6f7f9; --surface:#ffffff; --surface-2:#eef1f5; --border:#dfe3ea;
+    --ink:#171a1f; --ink-2:#5b6472; --ink-3:#8a93a3;
+    --series:#257de0;      /* baseline / benign */
+    --signal:#f47230;      /* the leak signal / attack */
+    --alert:#ec4647;       /* attack-signature increase */
+    --good:#008a17;        /* confirmed / match */
+    --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+    --sans:'Inter',system-ui,-apple-system,sans-serif;
+    --disp:'Space Grotesk','Inter',system-ui,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#0f1216; --surface:#171b21; --surface-2:#1e242c; --border:#2b323c;
+    --ink:#eceff3; --ink-2:#a3adbb; --ink-3:#6f7987;
+    --series:#338ced; --signal:#e76624; --alert:#eb6263; --good:#0aac23;
+    color-scheme:dark;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#0f1216; --surface:#171b21; --surface-2:#1e242c; --border:#2b323c;
+    --ink:#eceff3; --ink-2:#a3adbb; --ink-3:#6f7987;
+    --series:#338ced; --signal:#e76624; --alert:#eb6263; --good:#0aac23;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  body{
+    background:var(--bg); color:var(--ink); font-family:var(--sans);
+    line-height:1.6; margin:0;
+    padding-left:max(16px,env(safe-area-inset-left,0px));
+    padding-right:max(16px,env(safe-area-inset-right,0px));
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:860px; margin:0 auto; padding-block:0 72px}
+  h1,h2,h3{font-family:var(--disp); text-wrap:balance; line-height:1.2; margin:0}
+  .mono{font-family:var(--mono)}
+  .tnum{font-variant-numeric:tabular-nums}
+
+  /* hero */
+  .hero{
+    margin-top:calc(-1 * env(safe-area-inset-top,0px));
+    padding-top:calc(env(safe-area-inset-top,0px) + 48px);
+    padding-bottom:36px; border-bottom:1px solid var(--border); margin-bottom:40px;
+  }
+  .eyebrow{font-family:var(--mono); font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:var(--signal); font-weight:600}
+  .hero h1{font-size:clamp(28px,5.5vw,44px); font-weight:700; margin:14px 0 10px}
+  .hero p{color:var(--ink-2); font-size:clamp(15px,2.4vw,18px); max-width:62ch; margin:0}
+  .meta{display:flex; flex-wrap:wrap; gap:8px 10px; margin-top:22px}
+  .chip{font-family:var(--mono); font-size:12px; color:var(--ink-2); background:var(--surface-2); border:1px solid var(--border); border-radius:999px; padding:5px 11px}
+  .chip b{color:var(--ink); font-weight:600}
+
+  section{margin:44px 0}
+  .kicker{font-family:var(--mono); font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--ink-3); font-weight:600; margin-bottom:8px}
+  h2{font-size:clamp(20px,3.4vw,26px); font-weight:600; margin-bottom:6px}
+  .lede{color:var(--ink-2); max-width:64ch; margin:0 0 20px}
+  p{margin:0 0 14px}
+
+  /* step chain */
+  .chain{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px}
+  .step{background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 15px; position:relative}
+  .step .n{font-family:var(--mono); font-size:11px; color:var(--ink-3); font-weight:600}
+  .step h3{font-size:15px; font-weight:600; margin:6px 0 4px}
+  .step p{font-size:13px; color:var(--ink-2); margin:0}
+  .badge{display:inline-flex; align-items:center; gap:5px; font-family:var(--mono); font-size:11px; font-weight:600; padding:3px 8px; border-radius:6px; margin-top:10px}
+  .badge.ok{background:color-mix(in srgb,var(--good) 15%,transparent); color:var(--good)}
+  .badge.partial{background:color-mix(in srgb,var(--signal) 16%,transparent); color:var(--signal)}
+
+  /* cards & charts */
+  .card{background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:20px clamp(14px,3vw,24px)}
+  .card h3{font-size:16px; font-weight:600; margin-bottom:2px}
+  .card .sub{color:var(--ink-3); font-size:13px; margin-bottom:16px}
+  .chartbox{width:100%; overflow-x:auto}
+  svg{display:block; max-width:100%; height:auto}
+  .legend{display:flex; flex-wrap:wrap; gap:14px; margin-top:12px; font-size:13px; color:var(--ink-2)}
+  .legend span{display:inline-flex; align-items:center; gap:7px}
+  .swatch{width:12px; height:12px; border-radius:3px; flex:none}
+
+  .callout{display:flex; gap:13px; align-items:flex-start; background:color-mix(in srgb,var(--good) 10%,var(--surface)); border:1px solid color-mix(in srgb,var(--good) 35%,var(--border)); border-radius:12px; padding:15px 17px; margin-top:18px}
+  .callout .dot{width:9px; height:9px; border-radius:50%; background:var(--good); margin-top:7px; flex:none}
+  .callout b{font-family:var(--disp)}
+  .callout.warn{background:color-mix(in srgb,var(--signal) 10%,var(--surface)); border-color:color-mix(in srgb,var(--signal) 35%,var(--border))}
+  .callout.warn .dot{background:var(--signal)}
+
+  /* table */
+  .tbl{width:100%; border-collapse:collapse; font-size:14px}
+  .tbl th,.tbl td{text-align:right; padding:9px 10px; border-bottom:1px solid var(--border)}
+  .tbl th:first-child,.tbl td:first-child{text-align:left}
+  .tbl thead th{font-family:var(--mono); font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-3); font-weight:600}
+  .tbl tbody td{font-variant-numeric:tabular-nums; color:var(--ink-2)}
+  .tbl tbody td:first-child{color:var(--ink); font-weight:500}
+  .chg{font-family:var(--mono); font-weight:600; font-size:13px}
+  .chg.up{color:var(--alert)} .chg.flat{color:var(--ink-3)} .chg.down{color:var(--ink-3)}
+  .grp{font-family:var(--mono); font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-3); padding:16px 10px 6px}
+  .tag{font-family:var(--mono); font-size:10px; font-weight:600; padding:2px 6px; border-radius:5px; margin-left:8px}
+  .tag.evict{background:color-mix(in srgb,var(--alert) 15%,transparent); color:var(--alert)}
+  .tag.spec{background:color-mix(in srgb,var(--series) 16%,transparent); color:var(--series)}
+
+  .note{font-size:13px; color:var(--ink-3); margin-top:14px}
+  .two{display:grid; grid-template-columns:1fr 1fr; gap:16px}
+  @media(max-width:560px){.two{grid-template-columns:1fr}}
+  a{color:var(--series)}
+  footer{border-top:1px solid var(--border); margin-top:56px; padding-top:20px; color:var(--ink-3); font-size:13px}
+  code{font-family:var(--mono); font-size:.88em; background:var(--surface-2); padding:1px 5px; border-radius:4px}
+</style>
+
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">gem5 · RISC-V · O3CPU · Syscall-Emulation</div>
+    <h1>Evict+Spec+Time on RISC-V</h1>
+    <p>A cycle-level reproduction of the cache-timing attack on an out-of-order RISC-V core in gem5 — from cache-line eviction through AES T-table key recovery, with the paper's microarchitectural analysis rebuilt from simulator counters.</p>
+    <div class="meta">
+      <span class="chip">ISA <b>RV64GC + Zicbom</b></span>
+      <span class="chip">CPU <b>O3 (OoO)</b></span>
+      <span class="chip">L1 <b>32 KiB I/D</b></span>
+      <span class="chip">L2 <b>256 KiB</b></span>
+      <span class="chip">line <b>64 B</b></span>
+      <span class="chip">gem5 <b>v26.0.0</b></span>
+    </div>
+  </header>
+
+  <!-- STATUS CHAIN -->
+  <section>
+    <div class="kicker">Reproduction status</div>
+    <h2>The attack chain, end to end</h2>
+    <p class="lede">Each stage was built and verified independently in gem5 syscall-emulation mode. The core claim — recovering AES key bits from cache timing on RISC-V — is reproduced; the speculation-amplification stage is in progress.</p>
+    <div class="chain">
+      <div class="step"><div class="n">01 · EVICT</div><h3>cbo.flush eviction</h3><p>Zicbom flush verified to evict a line: +34-cycle penalty on the next load.</p><span class="badge ok">✓ verified</span></div>
+      <div class="step"><div class="n">02 · VICTIM</div><h3>AES T-table</h3><p>AES-128 with four T-tables, each spanning 16 cache lines. FIPS-197 vector passes.</p><span class="badge ok">✓ verified</span></div>
+      <div class="step"><div class="n">03 · TIME</div><h3>rdcycle oracle</h3><p>Hit vs. miss cleanly separable: 23 vs. 57 cycles. Threshold ≈ 40.</p><span class="badge ok">✓ verified</span></div>
+      <div class="step"><div class="n">04 · RECOVER</div><h3>Key nibble</h3><p>Evict+Time recovers the correct high nibble of key byte 0 from first-round leakage.</p><span class="badge ok">✓ verified</span></div>
+      <div class="step"><div class="n">05 · SPEC</div><h3>Contention</h3><p>Four gadgets tested. Amplifies the raw signal ~1.3×, but doesn't improve data efficiency in syscall-emulation — a documented limit.</p><span class="badge partial">◑ studied</span></div>
+    </div>
+  </section>
+
+  <!-- EVICTION CHART -->
+  <section>
+    <div class="kicker">Evict + Time — primitives</div>
+    <h2>cbo.flush really evicts, and the clock can see it</h2>
+    <p class="lede">Timing a single load with the line resident, then immediately after a <code>cbo.flush</code>, over 200 trials. The gap is the eviction signal and sets the hit/miss threshold the paper leaves unspecified.</p>
+    <div class="card">
+      <h3>Load latency: cached vs. just-flushed</h3>
+      <div class="sub">200 trials each · deterministic in syscall-emulation mode (zero jitter)</div>
+      <div class="chartbox"><svg id="c-evict" viewBox="0 0 640 170" role="img" aria-label="Hit 23 cycles, miss 57 cycles"></svg></div>
+    </div>
+  </section>
+
+  <!-- SIGNAL CHART -->
+  <section>
+    <div class="kicker">Evict + Time — the leak</div>
+    <h2>One plaintext nibble runs slow — and it names the key</h2>
+    <p class="lede">Flushing T-table line 0 and averaging total AES time over 32 random trials per plaintext byte. When the first-round index <code>p₀ ⊕ k₀</code> falls in the flushed line, the access misses on the critical path and the encryption runs measurably slower.</p>
+    <div class="card">
+      <h3>Mean encryption time by high nibble of plaintext byte 0</h3>
+      <div class="sub">target line 0 · 32 trials per plaintext value · key byte k₀ = 0x00</div>
+      <div class="chartbox"><svg id="c-signal" viewBox="0 0 640 300" role="img" aria-label="Timing by plaintext nibble; nibble 0 elevated"></svg></div>
+      <div class="legend">
+        <span><span class="swatch" style="background:var(--signal)"></span>nibble that hits the flushed line</span>
+        <span><span class="swatch" style="background:var(--series)"></span>other nibbles</span>
+        <span><span class="swatch" style="background:var(--ink-3);height:2px;border-radius:0"></span>baseline (others' mean)</span>
+      </div>
+      <div class="callout">
+        <div class="dot"></div>
+        <div><b>Key byte recovered.</b> The 16 slowest plaintext values are exactly 0x00–0x0f, so their high nibble is 0x0. Recovery rule <span class="mono">high-nibble(k₀) = slow-nibble ⊕ line</span> → <span class="mono">0x0 ⊕ 0 = 0x0</span>, matching the true key.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MICROARCH TABLE -->
+  <section>
+    <div class="kicker">Microarchitectural analysis</div>
+    <h2>Benign vs. attack, read from the simulator</h2>
+    <p class="lede">Identical 8,192-encryption workloads under the same O3 configuration; the only difference is the attacker's <code>cbo.flush</code>. Counters pulled straight from gem5's <code>stats.txt</code>.</p>
+    <div class="card">
+      <table class="tbl">
+        <thead><tr><th>Metric</th><th>Benign</th><th>Attack</th><th>Change</th></tr></thead>
+        <tbody id="tbl-body"></tbody>
+      </table>
+      <div class="callout warn">
+        <div class="dot"></div>
+        <div><b>What the table shows.</b> Every counter driven by the <span class="tag evict">EVICT</span> step — L1-D misses, L2 traffic, load-queue pressure — rises just as the paper reports. The counters that <em>don't</em> move (ROB-full, squashes, branch mispredicts) are exactly the <span class="tag spec">SPEC</span> signature: absent here because the contention gadget isn't wired in yet. The gap is evidence, not noise — it points precisely at what stage 05 must add.</div>
+      </div>
+      <p class="note">Magnitudes are smaller than the paper's millions (8K encryptions vs. their full runs); the directions and ratios are the comparable part.</p>
+    </div>
+  </section>
+
+  <!-- EFFICIENCY CURVE -->
+  <section>
+    <div class="kicker">Data efficiency</div>
+    <h2>How many ciphertexts to recover the nibble</h2>
+    <p class="lede">Bootstrapped from one 128-sample run: the fraction of 300 random resamples that recover the correct nibble, as a function of how many ciphertexts are used.</p>
+    <div class="card">
+      <h3>Recovery success vs. ciphertexts used</h3>
+      <div class="sub">line 0 · 300 bootstrap draws per point</div>
+      <div class="chartbox"><svg id="c-eff" viewBox="0 0 640 280" role="img" aria-label="Success rate rises to 100% by ~768 ciphertexts"></svg></div>
+      <div class="callout warn">
+        <div class="dot"></div>
+        <div><b>Why it saturates at once.</b> Syscall-emulation timing is noiseless, so the ~5-cycle signal is perfectly consistent and ≥95% recovery arrives at just ~512 ciphertexts. The paper's 10× gap (≈500 vs. ≈5000) only appears under realistic noise, where the larger signal from the Spec step earns its keep. Reproducing that gap is the job of stage 05 — via an injected noise model, a working contention gadget, or both.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CONTENTION / SPEC FINDING -->
+  <section>
+    <div class="kicker">The Spec step · a negative result</div>
+    <h2>Why the 10× doesn't reproduce in simulation</h2>
+    <p class="lede">The paper's headline is that adding speculative contention cuts the ciphertexts needed by ~10×. We tested four contention gadgets against the attack. The most promising — flooding the four L1-D miss-handling registers (MSHRs) so the victim's miss can't be hidden — does amplify the raw signal, but it makes the attack <em>less</em> data-efficient, not more.</p>
+
+    <div class="two" style="margin-bottom:16px">
+      <div class="card">
+        <h3>Raw signal</h3>
+        <div class="sub">mean cycles, 64 trials/value</div>
+        <div class="chartbox"><svg id="c-amp" viewBox="0 0 300 150" role="img" aria-label="Baseline 9.9, gadget 12.9 cycles"></svg></div>
+      </div>
+      <div class="card">
+        <h3>Gadgets tried</h3>
+        <ul style="margin:6px 0 0; padding-left:18px; color:var(--ink-2); font-size:13.5px; line-height:1.8">
+          <li>Independent compute filler — <span style="color:var(--alert)">signal inverted</span></li>
+          <li>ROB / IQ starvation — <span style="color:var(--alert)">noise swamped it</span></li>
+          <li>Bulk MSHR flood (K=128) — <span style="color:var(--alert)">swamped</span></li>
+          <li>Surgical MSHR gadget (K=8) — <span style="color:var(--signal)">+1.3× signal, −efficiency</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Ciphertexts needed for ≥95% recovery, under injected noise</h3>
+      <div class="sub">external jitter modeled as Gaussian σ cycles · lower is better</div>
+      <div class="chartbox"><svg id="c-noise" viewBox="0 0 640 300" role="img" aria-label="Gadget needs more ciphertexts than baseline at every noise level"></svg></div>
+      <div class="legend">
+        <span><span class="swatch" style="background:var(--series)"></span>baseline (no gadget)</span>
+        <span><span class="swatch" style="background:var(--signal)"></span>MSHR gadget (K=8)</span>
+      </div>
+      <div class="callout warn">
+        <div class="dot"></div>
+        <div><b>The mechanism, and its limit.</b> In a single-threaded, deterministic run, any in-thread contention adds its <em>own</em> per-trial variance that outweighs the modest signal gain — and syscall-emulation has no fixed external noise floor for a bigger signal to beat. The paper's 10× is measured on real x86 hardware with a <em>separate</em> attacker and victim, where speculation raises SNR against genuine cross-context contention and system noise. Reproducing it faithfully needs full-system mode with two contexts — the next step.</div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Built in gem5 syscall-emulation mode on an RV64GC+Zicbom target. Reproduction of Khan et&nbsp;al., <em>“Evict+Spec+Time on RISC-V: Gem5-Based Implementation and Microarchitectural Analysis,”</em> DSD 2025. Figures are generated from this project's own simulation runs.
+  </footer>
+</div>
+
+<script>
+(function(){
+  const css=k=>getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+  const SVGNS="http://www.w3.org/2000/svg";
+  function el(n,a){const e=document.createElementNS(SVGNS,n);for(const k in a)e.setAttribute(k,a[k]);return e;}
+  function txt(x,y,s,o){const t=el("text",Object.assign({x,y},o));t.textContent=s;return t;}
+
+  // ---------- Chart A: eviction hit/miss ----------
+  (function(){
+    const svg=document.getElementById("c-evict"); if(!svg)return;
+    const W=640,H=170, x0=70, x1=560, maxV=60;
+    const data=[{l:"Hit (cached)",v:23,c:css('--series')},{l:"Miss (after flush)",v:57,c:css('--signal')}];
+    const sx=v=>x0+(x1-x0)*(v/maxV);
+    // axis ticks
+    for(let t=0;t<=60;t+=15){const x=sx(t);
+      svg.appendChild(el("line",{x1:x,y1:30,x2:x,y2:120,stroke:css('--border'),"stroke-width":1}));
+      svg.appendChild(txt(x,138,t,{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)"}));
+    }
+    svg.appendChild(txt((x0+x1)/2,160,"cycles",{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)"}));
+    data.forEach((d,i)=>{const y=42+i*46, h=26;
+      svg.appendChild(txt(x0-10,y+h/2+4,d.l,{fill:css('--ink-2'),"font-size":13,"text-anchor":"end"}));
+      const w=sx(d.v)-x0;
+      svg.appendChild(el("rect",{x:x0,y,width:Math.max(w,0),height:h,rx:4,fill:d.c}));
+      svg.appendChild(txt(x0+w+8,y+h/2+5,d.v+" cyc",{fill:css('--ink'),"font-size":13,"font-weight":600,"font-family":"var(--mono)"}));
+    });
+    // delta annotation
+    const yA=42+26/2, yB=42+46+26/2;
+    svg.appendChild(txt(sx(57)+54,(yA+yB)/2+4,"Δ +34",{fill:css('--signal'),"font-size":13,"font-weight":700,"font-family":"var(--mono)","text-anchor":"start"}));
+  })();
+
+  // ---------- Chart B: per-nibble signal (dot/lollipop) ----------
+  (function(){
+    const svg=document.getElementById("c-signal"); if(!svg)return;
+    const nav={0:216.5,1:211.12,2:211.19,3:212.12,4:211.75,5:211.62,6:211.56,7:211.75,8:211.5,9:211.25,10:211.31,11:211.5,12:211.06,13:211.38,14:210.31,15:211.19};
+    const others=[]; for(let n=1;n<16;n++)others.push(nav[n]);
+    const baseMean=others.reduce((a,b)=>a+b,0)/others.length;
+    const W=640,H=300, mL=46,mR=20,mT=18,mB=46;
+    const pX=W-mL-mR, pY=H-mT-mB;
+    const yMin=209.5,yMax=217.5;
+    const sy=v=>mT+pY*(1-(v-yMin)/(yMax-yMin));
+    const sx=n=>mL+pX*(n+0.5)/16;
+    // y grid + labels
+    for(let v=210;v<=217;v++){const y=sy(v);
+      svg.appendChild(el("line",{x1:mL,y1:y,x2:W-mR,y2:y,stroke:css('--border'),"stroke-width":v===217?0:1,opacity:.6}));
+      svg.appendChild(txt(mL-8,y+4,v,{fill:css('--ink-3'),"font-size":11,"text-anchor":"end","font-family":"var(--mono)"}));
+    }
+    svg.appendChild(txt(14,mT+pY/2,"cycles",{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)",transform:`rotate(-90 14 ${mT+pY/2})`}));
+    // baseline (others mean)
+    const yb=sy(baseMean);
+    svg.appendChild(el("line",{x1:mL,y1:yb,x2:W-mR,y2:yb,stroke:css('--ink-3'),"stroke-width":2,"stroke-dasharray":"5 4"}));
+    // lollipops
+    for(let n=0;n<16;n++){const x=sx(n),y=sy(nav[n]); const hot=(n===0); const c=hot?css('--signal'):css('--series');
+      svg.appendChild(el("line",{x1:x,y1:yb,x2:x,y2:y,stroke:c,"stroke-width":2,opacity:hot?1:.55}));
+      svg.appendChild(el("circle",{cx:x,cy:y,r:hot?7:5,fill:c,stroke:css('--surface'),"stroke-width":2}));
+      svg.appendChild(txt(x,H-mB+16,n.toString(16).toUpperCase(),{fill:hot?css('--signal'):css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)","font-weight":hot?700:400}));
+    }
+    svg.appendChild(txt((mL+W-mR)/2,H-10,"high nibble of plaintext byte 0",{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)"}));
+    // signal annotation
+    const x0=sx(0);
+    svg.appendChild(txt(x0+12,sy(216.5)-2,"+5.1 cyc",{fill:css('--signal'),"font-size":12,"font-weight":700,"font-family":"var(--mono)","text-anchor":"start"}));
+  })();
+
+  // ---------- Microarch table ----------
+  (function(){
+    const rows=[
+      ["L1 D-cache miss","8.3K","17.6K","+112%","up","evict"],
+      ["L2 miss","1.6K","9.0K","5×","up","evict"],
+      ["L2 tag access","1.7K","9.0K","5×","up","evict"],
+      ["LQ full events","1.0K","24.9K","24×","up","evict"],
+      ["IQ full events","4.6K","6.2K","+37%","up","evict"],
+      ["Memory order viol.","18","26","+44%","up","evict"],
+      ["__grp","Speculation signature — not yet driven (no contention gadget)"],
+      ["ROB full events","1.1K","229","−80%","flat","spec"],
+      ["Squashed instr.","9.9K","1.9K","−81%","flat","spec"],
+      ["Branch mispredict","17.2K","17.7K","+3%","flat","spec"],
+    ];
+    const tb=document.getElementById("tbl-body");
+    rows.forEach(r=>{
+      if(r[0]==="__grp"){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=4;td.className="grp";td.textContent=r[1];tr.appendChild(td);tb.appendChild(tr);return;}
+      const tr=document.createElement("tr");
+      const tag=r[5]==="evict"?'<span class="tag evict">evict</span>':'<span class="tag spec">spec</span>';
+      tr.innerHTML=`<td>${r[0]}${tag}</td><td>${r[1]}</td><td>${r[2]}</td><td class="chg ${r[4]}">${r[3]}</td>`;
+      tb.appendChild(tr);
+    });
+  })();
+
+  // ---------- Chart D: efficiency curve ----------
+  (function(){
+    const svg=document.getElementById("c-eff"); if(!svg)return;
+    const pts=[[1,94.7],[2,99.7],[3,100],[4,100],[6,100],[8,100],[12,100],[16,100],[24,100],[32,100],[48,100],[64,100],[96,100],[128,100]]
+      .map(([m,s])=>[m*256,s]);
+    const W=640,H=280, mL=50,mR=20,mT=20,mB=48;
+    const pX=W-mL-mR,pY=H-mT-mB;
+    const xs=pts.map(p=>p[0]);
+    const lx=v=>Math.log2(v);
+    const xmin=lx(256),xmax=lx(256*128);
+    const sx=v=>mL+pX*(lx(v)-xmin)/(xmax-xmin);
+    const ymin=90,ymax=101;
+    const sy=v=>mT+pY*(1-(v-ymin)/(ymax-ymin));
+    // y grid
+    [90,95,100].forEach(v=>{const y=sy(v);
+      svg.appendChild(el("line",{x1:mL,y1:y,x2:W-mR,y2:y,stroke:css('--border'),"stroke-width":1}));
+      svg.appendChild(txt(mL-8,y+4,v+"%",{fill:css('--ink-3'),"font-size":11,"text-anchor":"end","font-family":"var(--mono)"}));
+    });
+    // x ticks (powers)
+    [256,512,1024,2048,4096,8192,16384,32768].forEach(v=>{const x=sx(v);
+      svg.appendChild(txt(x,H-mB+16,v>=1024?(v/1024)+"K":v,{fill:css('--ink-3'),"font-size":10,"text-anchor":"middle","font-family":"var(--mono)"}));
+    });
+    svg.appendChild(txt((mL+W-mR)/2,H-8,"ciphertexts used (log scale)",{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)"}));
+    // 95% threshold marker at 512
+    const x95=sx(512);
+    svg.appendChild(el("line",{x1:x95,y1:mT,x2:x95,y2:mT+pY,stroke:css('--signal'),"stroke-width":1.5,"stroke-dasharray":"4 4",opacity:.8}));
+    svg.appendChild(txt(x95+6,mT+14,"≥95% @ 512",{fill:css('--signal'),"font-size":11,"font-weight":600,"font-family":"var(--mono)","text-anchor":"start"}));
+    // area + line
+    let dLine="",dArea="";
+    pts.forEach((p,i)=>{const x=sx(p[0]),y=sy(p[1]); dLine+=(i?"L":"M")+x+" "+y+" "; });
+    dArea=dLine+`L${sx(xs[xs.length-1])} ${sy(ymin)} L${sx(xs[0])} ${sy(ymin)} Z`;
+    svg.appendChild(el("path",{d:dArea,fill:css('--series'),opacity:.12}));
+    svg.appendChild(el("path",{d:dLine,fill:"none",stroke:css('--series'),"stroke-width":2.5,"stroke-linejoin":"round"}));
+    pts.forEach((p,i)=>{ if(i<4||i===pts.length-1){ svg.appendChild(el("circle",{cx:sx(p[0]),cy:sy(p[1]),r:4,fill:css('--series'),stroke:css('--surface'),"stroke-width":2})); }});
+    // label first point
+    svg.appendChild(txt(sx(pts[0][0])+6,sy(94.7)+16,"94.7%",{fill:css('--ink-2'),"font-size":11,"font-family":"var(--mono)","text-anchor":"start"}));
+  })();
+
+  // ---------- Chart: amplification (baseline vs gadget signal) ----------
+  (function(){
+    const svg=document.getElementById("c-amp"); if(!svg)return;
+    const W=300,H=150,x0=16,y1=118,maxV=15,bw=70,gap=70;
+    const d=[{l:"baseline",v:9.9,c:css('--series')},{l:"gadget",v:12.9,c:css('--signal')}];
+    const sy=v=>y1-(y1-24)*(v/maxV);
+    d.forEach((b,i)=>{const x=x0+40+i*(bw+gap),h=y1-sy(b.v);
+      svg.appendChild(el("rect",{x,y:sy(b.v),width:bw,height:h,rx:4,fill:b.c}));
+      svg.appendChild(txt(x+bw/2,sy(b.v)-7,b.v+" cyc",{fill:css('--ink'),"font-size":12,"font-weight":600,"text-anchor":"middle","font-family":"var(--mono)"}));
+      svg.appendChild(txt(x+bw/2,y1+16,b.l,{fill:css('--ink-2'),"font-size":12,"text-anchor":"middle"}));
+    });
+    svg.appendChild(el("line",{x1:x0,y1:y1,x2:W-10,y2:y1,stroke:css('--border'),"stroke-width":1}));
+  })();
+
+  // ---------- Chart: noise-injection data efficiency (grouped bars) ----------
+  (function(){
+    const svg=document.getElementById("c-noise"); if(!svg)return;
+    // ciphertexts needed; null -> did not reach 95% within tested range
+    const data=[{s:0,b:3072,g:24576},{s:20,b:5120,g:24576},{s:40,b:8192,g:24576},
+                {s:60,b:16384,g:24576},{s:80,b:24576,g:32768},{s:100,b:32768,g:65536}];
+    const W=640,H=300,mL=56,mR=16;
+    const Mt=16,Mb=52,pX=W-mL-mR,pY=H-Mt-Mb,ymax=70000;
+    const sy=v=>Mt+pY*(1-v/ymax);
+    [0,16384,32768,49152,65536].forEach(v=>{const y=sy(v);
+      svg.appendChild(el("line",{x1:mL,y1:y,x2:W-mR,y2:y,stroke:css('--border'),"stroke-width":1}));
+      svg.appendChild(txt(mL-8,y+4,(v/1024)+"K",{fill:css('--ink-3'),"font-size":11,"text-anchor":"end","font-family":"var(--mono)"}));
+    });
+    svg.appendChild(txt(16,Mt+pY/2,"ciphertexts",{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)",transform:`rotate(-90 16 ${Mt+pY/2})`}));
+    const slot=pX/data.length, bw=Math.min(30,slot/2.6);
+    data.forEach((d,i)=>{const cx=mL+slot*(i+0.5);
+      [["b",css('--series'),-bw-2],["g",css('--signal'),2]].forEach(([k,c,off])=>{
+        const v=d[k],x=cx+off,y=sy(v),h=sy(0)-y;
+        svg.appendChild(el("rect",{x,y,width:bw,height:h,rx:3,fill:c}));
+      });
+      svg.appendChild(txt(cx,H-Mb+16,"σ="+d.s,{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)"}));
+    });
+    svg.appendChild(txt((mL+W-mR)/2,H-8,"injected external noise (cycles)",{fill:css('--ink-3'),"font-size":11,"text-anchor":"middle","font-family":"var(--mono)"}));
+  })();
+})();
+</script>

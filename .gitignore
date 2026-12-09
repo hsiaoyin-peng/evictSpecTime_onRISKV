@@ -1,0 +1,26 @@
+# --- gem5 upstream source tree (6+ GB clone with its own .git) ---
+# Do NOT vendor gem5. See README for the exact version/commit to check out.
+gem5/
+
+# --- runtime logs ---
+logs/
+*.log
+
+# --- compiled RISC-V binaries (rebuildable from attack/src) ---
+attack/bin/
+
+# --- object/temp build files ---
+*.o
+*.a
+*.obj
+__pycache__/
+*.pyc
+
+# --- OS / editor cruft ---
+.DS_Store
+*.swp
+*~
+
+# --- copyrighted paper PDF (do not redistribute) ---
+# Remove the next line if you have the right to publish it in your repo.
+resource/*.pdf
