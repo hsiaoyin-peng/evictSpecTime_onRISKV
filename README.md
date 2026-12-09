@@ -90,22 +90,54 @@ instructions, then placed into a modified Linux image.
 
 - **~10× ciphertext savings:** Evict+Spec+Time recovers the key with ~**500**
   ciphertexts vs. ~**5000** for classic Evict+Time (Fig. 4, 5).
-- **Benign → attack microarchitectural deltas (Table II):**
+- **Benign → attack microarchitectural deltas (paper Table II):**
 
-  | Metric              | Benign  | Attack  | Change    |
-  | ------------------- | ------- | ------- | --------- |
-  | L1 D-cache miss     | 19.4M   | 31.7M   | +63.5%    |
-  | L1 I-cache miss     | 3.2M    | 11.7M   | +260%     |
-  | L2 miss             | 6.0M    | 7.9M    | +32%      |
-  | L2 tag access       | 413.6M  | 749.8M  | +81%      |
-  | ROB full events     | 97.5K   | 2.8M    | ~2780×    |
-  | ROB reads           | 609M    | 7.2B    | +1082%    |
-  | ROB writes          | 581.6M  | 11.2B   | +1818%    |
-  | Branch mispredict   | 2.7M    | 10.2M   | +285%     |
-  | Squashed instr.     | 890K    | 9.4M    | +960%     |
-  | IQ full events      | 3.4M    | 202.2M  | +5773%    |
-  | Memory order viol.  | 220.7K  | 3.7M    | +1595%    |
-  | LQ full events      | 2.6M    | 60.6M   | +2255%    |
+  | Metric              | Benign  | Attack  | Δ       |
+  | ------------------- | ------- | ------- | ------- |
+  | L1 D-cache miss     | 19.4M   | 31.7M   | +63.5%  |
+  | L1 I-cache miss     | 3.2M    | 11.7M   | +260%   |
+  | L2 miss             | 6.0M    | 7.9M    | +32%    |
+  | L2 tag access       | 413.6M  | 749.8M  | +81%    |
+  | ROB full events     | 97.5K   | 2.8M    | +277900% (~2780×) |
+  | ROB reads           | 609M    | 7.2B    | +1082%  |
+  | ROB writes          | 581.6M  | 11.2B   | +1818%  |
+  | Branch mispredict   | 2.7M    | 10.2M   | +285%   |
+  | Squashed instr.     | 890K    | 9.4M    | +960%   |
+  | IQ full events      | 3.4M    | 202.2M  | +5773%  |
+  | Memory order viol.  | 220.7K  | 3.7M    | +1595%  |
+  | LQ full events      | 2.6M    | 60.6M   | +2255%  |
+
+- **Our result** (SE-mode Evict+Time, benign vs attack, 8192
+  encryptions each, ROB=192). Absolute counts differ by orders of magnitude from
+  the full-system paper runs.:
+
+  | Metric              | Benign     | Attack     | Δ       |
+  | ------------------- | ---------- | ---------- | ------- |
+  | L1 D-cache miss     | 8,295      | 17,625     | +112%   |
+  | L1 I-cache miss     | 708        | 673        | −5%     |
+  | L2 miss             | 1,634      | 8,963      | +449%   |
+  | L2 tag access       | 1,688      | 9,019      | +434%   |
+  | ROB full events     | 1,134      | 229        | −80%    |
+  | ROB reads           | 13,384,493 | 14,118,749 | +5%     |
+  | ROB writes          | 21,420,378 | 21,451,880 | +0%     |
+  | Branch mispredict   | 17,203     | 17,701     | +3%     |
+  | Squashed instr.     | 9,888      | 1,894      | −81%    |
+  | IQ full events      | 4,553      | 6,236      | +37%    |
+  | Memory order viol.  | 18         | 26         | +44%    |
+  | LQ full events      | 1,027      | 24,902     | +2324%  |
+
+  **Interpretation.** The two groups split cleanly:
+  - **Cache/load-pressure metrics agree in direction** — L1 D-cache miss, L2
+    miss, L2 tag access, and LQ-full all rise sharply in both (ours even more
+    steeply for L2/LQ), confirming the *Evict* + *Time* mechanism reproduces.
+  - **The *Spec*-step signatures are absent in our run** — ROB-full, ROB
+    reads/writes, branch mispredict, squashed instructions, and IQ-full *do not*
+    rise (several fall). This is expected: our experiment 5 is **Evict+Time with
+    no contention gadget**, so there is nothing driving ROB/IQ saturation or
+    speculation squashes. Those rows are exactly the fingerprint the paper's
+    *Spec* step adds, and reproducing them requires the contention gadget under
+    real multi-context contention (FS mode, experiment 8) — see the negative
+    result in *Findings*.
 
 ---
 
