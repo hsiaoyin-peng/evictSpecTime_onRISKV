@@ -205,7 +205,16 @@ $GEM5 attack/gem5cfg/se_o3_tunable.py --cmd=attack/bin/evict_time \
 | 5 | **Benign vs. attack microarch table** | `benign.c` vs `evict_time` (8192 enc each, ROB=192) | L1D miss +112%, L2 misses 5×, LQ-full 24×; ROB-full/squash/branch-mispredict do **not** rise (those are the *Spec*-step signature, absent without a contention gadget). `microarch_table.json`, `benign_rob192.*`, `et_rob192.*` |
 | 6 | **Data-efficiency curve** (recovery vs. # ciphertexts) | `evict_time_raw.c` + host bootstrap | ≥95% recovery at ~512 ciphertexts; saturates instantly because SE mode is noiseless. `efficiency_curve.json` |
 | 7 | **Contention-gadget attempts (Spec step)** | `evict_spec_time.c`, `evict_spec_time2.c`, `est_raw.c`, tunable ROB/IQ/LQ | **Negative result** (see below). `espec*`, `raw_K*`, `et_rob16.*`, `noise_efficiency.json` |
-| 8 | **Full-system mode boot** (faithful paper setup) | `riscv-ubuntu` FS, O3 + Table I caches | **In progress** — booting RISC-V Ubuntu to recover real cross-context contention + system noise. `fs_boot/` |
+| 8 | **Full-system mode boot + binary injection** (faithful paper setup) | `fs_o3.py`, `riscv-ubuntu-24.04`, O3 + Table I caches | ✅ Boots Linux 6.8.12/Ubuntu 24.04, injects+runs a static binary as user `gem5`, switches to O3, clean exit. `fs_boot/` |
+| 9 | **FS user-mode primitive probe** | `fs_probe.c` | ✅ `rdtime`/`cbo.flush/clean/inval` **OK**; `rdcycle`/`rdinstret` **ILLEGAL**. `fs_probe/` |
+| 10 | **FS PMU / rdcycle enablement** | `fs_perf_probe.c` | ✅ Finding: **no PMU** (`perf_event_open` EINVAL, `MHPM Count:0`) → must time with `rdtime`. `fs_perfprobe/` |
+| 11 | **FS rdtime timing + ATOMIC→O3 switch** | `fs_flush_rdtime.c` | ✅ HIT 1.38 / MISS 6.84 ticks (**5-tick signal**); switch works. `fs_rdtime/` |
+| 12 | **FS Evict+Time baseline** | `fs_evict_time.c` (rdtime) | ✅ In-line bias **+1.26%** (correct direction, weak — matches OoO premise). `fs_evict/` |
+| 13 | **FS Evict+Spec+Time, single-process gadget** | `fs_evict_spec_time.c` (MSHR, K=128) | ⚠️ Negative: **+0.54%** (worse); in-thread contention variance buries signal. `fs_est/` |
+| 14 | **FS cross-context attack** (separate attacker+victim, 2 cores, shared tables) | `fs_xctx.c` | 🔧 Harness validated (fixed a `-O2` DCE bug → F8e Δ=+1.82%); genuine cross-core `cbo.flush` test pending. `fs_xctx_*/` |
+
+See **`attack/EXPERIMENTS.md`** for the full per-experiment log (results for
+successes; issue → solution → next action → expected result for failures/blocks).
 
 ### Findings so far
 

@@ -24,3 +24,6 @@ __pycache__/
 *.swp
 *~
 
+
+# stray gem5 default output dir
+m5out/
