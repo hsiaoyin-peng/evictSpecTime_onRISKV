@@ -124,6 +124,7 @@ Sub-runs and what each showed:
 | F8c | victim self-flush, shared-L2 (`fs_xctx_vflush/`) | flat **2.000** ticks | ruled out cross-core as the cause |
 | F8d | victim self-flush, priv-L2 (`fs_xctx_vflush_priv/`) | flat **2.000** ticks | ruled out cache hierarchy |
 | F8e | victim self-flush, priv-L2, **fixed binary** (`fs_xctx_vf2/`) | **~25 ticks, Δ=+1.82%**, p0=0,2 top outliers, `vsink` live | ✅ harness validated |
+| F8f | **genuine cross-core**, priv-L2, fixed binary, K=0 (`fs_xctx_xcore/`) | **Δ=+4.14%**; all 16 in-line bytes rank **1–20 of 256** (p0=0 slowest) | ✅ **cross-context key recovery works** |
 
 **Issue #1 (FAILED → FIXED): flat 2-tick measurement.**
 - *Symptom:* every p0 measured exactly 2 `rdtime` ticks with zero variance,
@@ -141,37 +142,33 @@ Sub-runs and what each showed:
   ~25 ticks with real variance and a live `vsink` — the two-process measurement
   path is sound.
 
-**Issue #2 (OPEN): cross-core `cbo.flush` coherence.**
-- *Observation:* F8e validated the harness only with the victim flushing its
-  **own** line (same-core eviction). The genuine cross-core case — attacker on
-  core 0 flushes, victim on core 1 reads, no victim self-flush — has **not** yet
-  been retested with the fixed binary.
-- *Architectural concern:* the default stdlib `PrivateL1PrivateL2` hierarchy has
-  **no shared cache level** (private L1+L2 per core; only DRAM is shared), and
-  `cbo.flush` uses `[CLEAN, INVALIDATE, DST_POC]`. It is unproven whether gem5's
-  **classic** cache model snoop-invalidates another core's private-L1 copy on a
-  CMO, i.e. whether `cbo.flush` behaves like x86 `clflush` (globally coherent).
-  If it does not, a line the victim keeps hot in its private L1 is never evicted
-  by the attacker, and cross-core Evict+Time cannot work in classic mode.
+**Issue #2 (RESOLVED ✅): cross-core `cbo.flush` coherence works.**
+- F8f ran the genuine cross-core case (attacker on core 0 flushes, victim on
+  core 1 reads, no victim self-flush) with the fixed binary on the **private**
+  L1+L2 hierarchy. Result: **Δ=+4.14%** and all 16 collision bytes ranked 1–20
+  of 256 — clean key-nibble recovery.
+- *Conclusion:* gem5's **classic** cache model **is** cross-core coherent for
+  CMOs — `cbo.flush` (`[CLEAN, INVALIDATE, DST_POC]`) from one core snoop-
+  invalidates another core's private-L1 copy, like x86 `clflush`. The earlier
+  flat F8a–F8d results were **entirely** the `-O2` DCE bug (Issue #1), not a
+  coherence limitation. **No Ruby MESI rebuild is required.**
+- *Bonus:* the cross-context signal (+4.14%) is markedly cleaner than the
+  single-process Evict+Time baseline (F6, +1.26%), because separate contexts
+  remove the attacker's own code from the victim's timed window — as predicted.
 
-**Next actions (F8):**
-1. **Re-run the genuine cross-core test with the fixed binary** —
-   `fs_o3.py --cache=priv --cores=2 --bin=attack/bin/fs_xctx --args="0 600 0"`
-   (attacker flushes, victim does *not* self-flush).
-   - *Expected if cross-core flush works:* a clear in-line-vs-rest Δ on collision
-     bytes (bimodal ~2 vs ~22 ticks), comparable to or better than F6's +1.26%,
-     because the separate contexts remove the attacker's own code from the
-     victim's timed window. → then run the Spec variant (K>0, `--cache=shared`)
-     for the headline 10× comparison.
-   - *Expected if still flat:* confirms classic-cache `cbo.flush` is not
-     cross-core coherent → escalate to action 2.
-2. **(If needed) Ruby MESI_Two_Level rebuild.** Build gem5 with a directory-based
-   MESI protocol (private L1 + inclusive shared L2): `scons
-   build/RISCV_MESI_Two_Level/gem5.opt PROTOCOL=MESI_Two_Level` (~30–60 min) and
-   port `fs_o3.py` to the Ruby hierarchy. MESI models real cross-core coherence,
-   so flushing/evicting the inclusive shared L2 back-invalidates the victim's L1.
-   - *Expected:* faithful cross-core eviction and contention; the setting in
-     which the paper's ~10× Evict+Spec+Time advantage can legitimately appear.
+**Next actions (F8) — toward the headline 10×:**
+1. **Spec variant, cross-core (K>0).** Attacker runs the MSHR-flood contention
+   loop on core 0 *while* the victim encrypts on core 1 (genuine cross-core L2
+   contention, not the in-thread contention that failed in S7/F7). Compare the
+   in-line Δ and recovery against the F8f baseline.
+   - *Expected:* with real cross-core contention the Spec step should *increase*
+     separation (or hold it at far fewer trials), unlike the single-process case.
+2. **Cross-context data-efficiency curve.** Dump raw per-trial samples for the
+   cross-core baseline vs Spec variant and bootstrap recovery-rate vs #ciphertexts
+   (the paper's actual metric), to quantify any ciphertext savings from the Spec
+   step under the faithful setup.
+   - *Expected:* if the Spec step earns its keep here, baseline needs more
+     ciphertexts than the gadget for ≥95% recovery — the paper's ~10× direction.
 
 ---
 
@@ -179,7 +176,9 @@ Sub-runs and what each showed:
 
 - ✅ Working: SE key recovery + efficiency (S1–S6); FS boot/injection (F1–F2);
   FS primitive & timing characterization (F3–F5); FS Evict+Time baseline (F6);
-  FS cross-context measurement harness (F8e).
+  FS cross-context harness + **cross-context key recovery** (F8e–F8f, Δ=+4.14%,
+  clean top-16 separation).
 - ⚠️ Negative (documented): in-thread contention gadget, both SE (S7) and FS (F7).
-- 🔧 Open: cross-core `cbo.flush` coherence (F8 Issue #2) — next test decides
-  whether a Ruby MESI rebuild is required for the headline cross-context 10×.
+- ▶️ Next: cross-core **Spec** variant (K>0) and cross-context data-efficiency
+  curve → quantify the Evict+Spec+Time advantage (headline 10×). No Ruby rebuild
+  needed — classic-cache CMO is cross-core coherent (F8 Issue #2 resolved).

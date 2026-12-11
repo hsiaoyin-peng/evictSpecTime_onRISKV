@@ -211,7 +211,7 @@ $GEM5 attack/gem5cfg/se_o3_tunable.py --cmd=attack/bin/evict_time \
 | 11 | **FS rdtime timing + ATOMIC→O3 switch** | `fs_flush_rdtime.c` | ✅ HIT 1.38 / MISS 6.84 ticks (**5-tick signal**); switch works. `fs_rdtime/` |
 | 12 | **FS Evict+Time baseline** | `fs_evict_time.c` (rdtime) | ✅ In-line bias **+1.26%** (correct direction, weak — matches OoO premise). `fs_evict/` |
 | 13 | **FS Evict+Spec+Time, single-process gadget** | `fs_evict_spec_time.c` (MSHR, K=128) | ⚠️ Negative: **+0.54%** (worse); in-thread contention variance buries signal. `fs_est/` |
-| 14 | **FS cross-context attack** (separate attacker+victim, 2 cores, shared tables) | `fs_xctx.c` | 🔧 Harness validated (fixed a `-O2` DCE bug → F8e Δ=+1.82%); genuine cross-core `cbo.flush` test pending. `fs_xctx_*/` |
+| 14 | **FS cross-context attack** (separate attacker+victim, 2 cores, shared tables) | `fs_xctx.c` | ✅ **Cross-context key recovery works**: Δ=**+4.14%**, all 16 collision bytes rank 1–20/256. Cross-core `cbo.flush` is coherent in classic mode (no Ruby rebuild needed). `fs_xctx_xcore/` |
 
 See **`attack/EXPERIMENTS.md`** for the full per-experiment log (results for
 successes; issue → solution → next action → expected result for failures/blocks).
