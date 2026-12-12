@@ -125,6 +125,8 @@ Sub-runs and what each showed:
 | F8d | victim self-flush, priv-L2 (`fs_xctx_vflush_priv/`) | flat **2.000** ticks | ruled out cache hierarchy |
 | F8e | victim self-flush, priv-L2, **fixed binary** (`fs_xctx_vf2/`) | **~25 ticks, Δ=+1.82%**, p0=0,2 top outliers, `vsink` live | ✅ harness validated |
 | F8f | **genuine cross-core**, priv-L2, fixed binary, K=0 (`fs_xctx_xcore/`) | **Δ=+4.14%**; all 16 in-line bytes rank **1–20 of 256** (p0=0 slowest) | ✅ **cross-context key recovery works** |
+| F8g | cross-core, **shared-L2**, K=0 baseline (`fs_xctx_sl2b/`) | **Δ=+8.51%**; **16/16 in-line bytes = top 16** (perfect) | ✅ cleanest recovery yet |
+| F8h | cross-core, **shared-L2**, K=128 Spec (`fs_xctx_sl2s/`) | Δ=+5.89%; 14/16 top-16, 16/16 top-20 | ⚠️ Spec gadget doesn't raise mean-Δ (raises all latencies ~uniformly) |
 
 **Issue #1 (FAILED → FIXED): flat 2-tick measurement.**
 - *Symptom:* every p0 measured exactly 2 `rdtime` ticks with zero variance,
@@ -156,19 +158,27 @@ Sub-runs and what each showed:
   single-process Evict+Time baseline (F6, +1.26%), because separate contexts
   remove the attacker's own code from the victim's timed window — as predicted.
 
-**Next actions (F8) — toward the headline 10×:**
-1. **Spec variant, cross-core (K>0).** Attacker runs the MSHR-flood contention
-   loop on core 0 *while* the victim encrypts on core 1 (genuine cross-core L2
-   contention, not the in-thread contention that failed in S7/F7). Compare the
-   in-line Δ and recovery against the F8f baseline.
-   - *Expected:* with real cross-core contention the Spec step should *increase*
-     separation (or hold it at far fewer trials), unlike the single-process case.
-2. **Cross-context data-efficiency curve.** Dump raw per-trial samples for the
-   cross-core baseline vs Spec variant and bootstrap recovery-rate vs #ciphertexts
-   (the paper's actual metric), to quantify any ciphertext savings from the Spec
-   step under the faithful setup.
-   - *Expected:* if the Spec step earns its keep here, baseline needs more
-     ciphertexts than the gadget for ≥95% recovery — the paper's ~10× direction.
+**Spec-step finding (F8h):** at 600 trials the cross-core MSHR-flood gadget does
+**not** improve the mean in-line Δ (5.89% vs the 8.51% baseline). The gadget adds
+latency to the victim's *entire* encryption roughly uniformly (rest +2919 vs
+in-line +2406 ticks·10⁻³), so the relative gap shrinks. Same lesson as SE/F7, now
+confirmed in the faithful cross-core setting: contention does not help the
+**mean-Δ** metric. Crucially, the baseline is already *perfect* (16/16) at 600
+trials, so mean-Δ is saturated and cannot show the Spec step's real benefit.
+
+**Next action (F8) — the decisive 10× test:**
+- **Cross-context data-efficiency curve** (the paper's actual metric). Requires a
+  raw-sample variant of `fs_xctx.c` that prints every per-trial timing (like
+  `est_raw.c` did for SE), for the cross-core baseline vs Spec. Then bootstrap
+  recovery-rate vs #ciphertexts on the host, optionally with an injected external
+  noise model.
+  - *Expected:* mean-Δ being saturated, the Spec step's value (if present in this
+    model) appears as recovering the nibble with **fewer ciphertexts under noise**
+    — the paper's ~10× direction. If it does not appear even here, that is a
+    clean, defensible negative result: in gem5's timing model cross-core MSHR
+    contention raises victim latency too uniformly to improve data efficiency,
+    and the paper's 10× depends on real-hardware effects (SMT, specific LLC
+    replacement, real noise distributions) not captured by the simulator.
 
 ---
 
@@ -176,9 +186,12 @@ Sub-runs and what each showed:
 
 - ✅ Working: SE key recovery + efficiency (S1–S6); FS boot/injection (F1–F2);
   FS primitive & timing characterization (F3–F5); FS Evict+Time baseline (F6);
-  FS cross-context harness + **cross-context key recovery** (F8e–F8f, Δ=+4.14%,
-  clean top-16 separation).
-- ⚠️ Negative (documented): in-thread contention gadget, both SE (S7) and FS (F7).
-- ▶️ Next: cross-core **Spec** variant (K>0) and cross-context data-efficiency
-  curve → quantify the Evict+Spec+Time advantage (headline 10×). No Ruby rebuild
-  needed — classic-cache CMO is cross-core coherent (F8 Issue #2 resolved).
+  FS cross-context harness + **cross-context key recovery** (F8e–F8g). Best:
+  shared-L2 cross-core baseline, **Δ=+8.51%, 16/16 collision bytes = top-16**
+  (perfect nibble recovery).
+- ⚠️ Negative (documented): contention gadget does not raise mean-Δ — in-thread
+  (SE S7, FS F7) and now cross-core (F8h). The 10× is a data-efficiency effect,
+  not a mean-Δ effect.
+- ▶️ Next: cross-context **data-efficiency curve** (raw-sample harness) — the
+  decisive test of the headline 10×. No Ruby rebuild needed — classic-cache CMO
+  is cross-core coherent (F8 Issue #2 resolved).
