@@ -78,6 +78,13 @@ parser.add_argument(
     help="priv = private L1+L2 per core (no shared cache); "
     "shared = private L1 + SHARED L2 (required for cross-core eviction/contention)",
 )
+parser.add_argument(
+    "--stats-around",
+    action="store_true",
+    help="reset gem5 stats right before the binary and dump right after, so the "
+    "stats.txt attack-window section reflects only the workload (not the boot). "
+    "Uses the in-guest gem5-bridge/m5 tool.",
+)
 args = parser.parse_args()
 
 _CPU = {
@@ -92,6 +99,19 @@ with open(args.bin, "rb") as f:
 
 gp = args.guest_path
 binname = os.path.basename(args.bin)
+# gem5-bridge (a.k.a. m5) resetstats/dumpstats around the workload, so the
+# attack-window stats are isolated from the (identical) boot. Robust to the
+# tool being named gem5-bridge or m5 and to it needing a path.
+if args.stats_around:
+    reset_stats = (
+        "(gem5-bridge resetstats || m5 resetstats || /sbin/m5 resetstats) 2>/dev/null || true"
+    )
+    dump_stats = (
+        "(gem5-bridge dumpstats || m5 dumpstats || /sbin/m5 dumpstats) 2>/dev/null || true"
+    )
+else:
+    reset_stats = "true"
+    dump_stats = "true"
 after_boot = f"""#!/bin/sh
 echo '===== GEM5_FS_ATTACK BEGIN ====='
 echo "host-binary: {binname}"
@@ -102,7 +122,9 @@ B64EOF
 chmod +x {gp}
 {args.pre}
 echo "----- running {binname} {args.args} -----"
+{reset_stats}
 {gp} {args.args}
+{dump_stats}
 echo "----- exit code: $? -----"
 echo '===== GEM5_FS_ATTACK END ====='
 """

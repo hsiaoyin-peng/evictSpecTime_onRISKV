@@ -180,6 +180,48 @@ trials, so mean-Δ is saturated and cannot show the Spec step's real benefit.
     and the paper's 10× depends on real-hardware effects (SMT, specific LLC
     replacement, real noise distributions) not captured by the simulator.
 
+### F9 — FS benign vs attack microarchitectural table (paper Table II) ✅
+
+**Goal:** populate the paper's 12-metric Table II in the faithful setting —
+full-system, cross-context, with the *Spec* contention gadget — which SE mode
+structurally could not do (it reproduced only the cache half, see README SE
+table).
+
+**Config:** `fs_xctx.c`, shared-L2, O3, Table I caches, 400 trials each.
+- Benign: `--args="0 400 0 0 0"` (no flush, no gadget) → `results/fs_mArch_benign/`
+- Attack: `--args="0 400 128 0 1"` (flush + K=128 cross-core MSHR gadget) →
+  `results/fs_mArch_attack/`
+- `--stats-around` isolates the attack window (`resetstats` before the binary,
+  `dumpstats` after); we read the reset→dump section (`parse_marche.py`, index 1).
+
+**Result — every one of the 12 metrics rises in the paper's direction:**
+
+| Metric | FS benign | FS attack | Δ |
+|--------|-----------|-----------|-----|
+| L1 D-cache miss | 9,287,735 | 21,910,591 | +136% |
+| L1 I-cache miss | 90,041 | 99,880 | +11% |
+| L2 miss | 51,016 | 13,110,381 | 257× |
+| L2 tag access | 12,760,780 | 449,025,431 | 35× |
+| ROB full events | 4,932 | 6,059 | +23% |
+| ROB reads | 465,929,499 | 839,048,956 | +80% |
+| ROB writes | 709,319,245 | 1,194,204,659 | +68% |
+| Branch mispredict | 738,511 | 948,676 | +28% |
+| Squashed instr. | 1,615,611 | 2,589,850 | +60% |
+| IQ full events | 220,831 | 263,382 | +19% |
+| Memory order viol. | 17,278 | 17,756 | +3% |
+| LQ full events | 1,249,205 | 17,072,379 | 14× |
+
+**Interpretation.** The cross-core contention gadget lights up the *Spec*-step
+signatures (ROB reads/writes, squashed, branch mispredict, IQ-full, ROB-full)
+that were flat or negative in single-context SE (S5). The cache/load-pressure
+group rises even more steeply than the paper (L2 miss 257×, L2 tag 35×, LQ-full
+14×). Speculation-counter magnitudes are smaller than the paper's (shorter
+gadget, 400-trial run), but the direction matches on **all 12** — the
+qualitative Table II reproduction the SE run could not reach. Paper-vs-ours
+comparison figures (Fig. 6–17 equivalents) are in `report/figs/` and embedded in
+the README. **Note:** mean-Δ microarch magnitude is a function of gadget length,
+not key-recovery success (which is already perfect at 600 trials, F8g).
+
 ---
 
 ## Status summary

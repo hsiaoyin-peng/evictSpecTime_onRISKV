@@ -150,6 +150,7 @@ int main(int argc,char**argv){
     int trials     =(argc>2)?atoi(argv[2]):2000;
     int K          =(argc>3)?atoi(argv[3]):0; if(K>KMAX)K=KMAX;
     int vflush     =(argc>4)?atoi(argv[4]):0;
+    int doflush    =(argc>5)?atoi(argv[5]):1;  /* 1=attack (flush target); 0=benign */
 
     g=mmap(NULL,sizeof(shm_t),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
     if(g==MAP_FAILED){ perror("mmap"); return 1; }
@@ -157,8 +158,9 @@ int main(int argc,char**argv){
     gen_tables();
     key_expand(KEY);
 
-    printf("FS_XCTX target_line=%d trials=%d K=%d k0=0x%02x mode=%s (timer=rdtime,2proc)\n",
-           target_line,trials,K,KEY[0], K? "SPEC(cross-core contention)":"baseline");
+    printf("FS_XCTX target_line=%d trials=%d K=%d doflush=%d k0=0x%02x mode=%s (timer=rdtime,2proc)\n",
+           target_line,trials,K,doflush,KEY[0],
+           !doflush? "BENIGN(no flush)" : (K? "ATTACK SPEC(flush+cross-core contention)":"ATTACK baseline(flush)"));
     fflush(stdout);
 
     pid_t pid=fork();
@@ -208,8 +210,8 @@ int main(int argc,char**argv){
         for(int t=0;t<trials;t++){
             for(int i=1;i<16;i++) g->pt_rest[i]=(uint8_t)xs();
             g->p0=(unsigned char)p0;
-            /* evict the shared victim line (cross-core) */
-            flush(tgt);
+            /* evict the shared victim line (cross-core); benign mode skips it */
+            if(doflush) flush(tgt);
             if(K){ for(int i=0;i<K;i++) flush(&gbuf[(size_t)i*GSTRIDE]); }
             fence();
             g->done=0;

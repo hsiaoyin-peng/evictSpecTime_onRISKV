@@ -139,6 +139,56 @@ instructions, then placed into a modified Linux image.
     real multi-context contention (FS mode, experiment 8) — see the negative
     result in *Findings*.
 
+### FS-mode Table II — benign vs attack, cross-context + Spec gadget
+
+This is the faithful run the SE table could not produce: full-system Ubuntu
+24.04 on O3 + Table I caches, a **separate** attacker and victim on two cores,
+shared T-tables, the attacker running the K=128 cross-core MSHR-contention
+gadget (the *Spec* step) while the victim encrypts. Benign = same workload with
+no flush and no gadget. Stats are the attack-window section only (`resetstats`
+before the binary, `dumpstats` after). 400 trials each.
+
+| Metric              | Paper benign → attack (Δ)      | Our FS benign → attack (Δ)            |
+| ------------------- | ------------------------------ | ------------------------------------- |
+| L1 D-cache miss     | 19.4M → 31.7M (+63%)           | 9,287,735 → 21,910,591 (+136%)        |
+| L1 I-cache miss     | 3.2M → 11.7M (+266%)           | 90,041 → 99,880 (+11%)                |
+| L2 miss             | 6.0M → 7.9M (+32%)             | 51,016 → 13,110,381 (257×)            |
+| L2 tag access       | 413.6M → 749.8M (+81%)         | 12,760,780 → 449,025,431 (35×)        |
+| ROB full events     | 97.5K → 2.8M (29×)             | 4,932 → 6,059 (+23%)                  |
+| ROB reads           | 609.0M → 7.2B (12×)            | 465,929,499 → 839,048,956 (+80%)      |
+| ROB writes          | 581.6M → 11.2B (19×)           | 709,319,245 → 1,194,204,659 (+68%)    |
+| Branch mispredict   | 2.7M → 10.2M (+278%)           | 738,511 → 948,676 (+28%)              |
+| Squashed instr.     | 890.0K → 9.4M (11×)            | 1,615,611 → 2,589,850 (+60%)          |
+| IQ full events      | 3.4M → 202.2M (59×)            | 220,831 → 263,382 (+19%)              |
+| Memory order viol.  | 220.7K → 3.7M (17×)            | 17,278 → 17,756 (+3%)                 |
+| LQ full events      | 2.6M → 60.6M (23×)             | 1,249,205 → 17,072,379 (14×)          |
+
+**Key difference from the SE table: every one of the 12 metrics now rises.**
+With a real cross-core contention gadget, the *Spec*-step signatures that were
+flat or negative in SE (ROB reads/writes +80%/+68%, squashed +60%, branch
+mispredict +28%, IQ-full +19%, ROB-full +23%) all move in the paper's direction.
+The cache/load-pressure group rises even more steeply than the paper (L2 miss
+257×, L2 tag 35×, LQ-full 14×). The magnitudes are smaller than the paper's for
+the speculation counters — our gadget is shorter and the run is 400 trials, not
+the paper's full campaign — but the **direction matches on all 12**, which the
+single-context SE run could not achieve.
+
+### Comparison figures (paper Fig. 6–17 equivalents)
+
+Each metric's attack count normalized to its own benign baseline (benign = 1.0,
+log scale), paper vs our FS data side by side. The gray bar is always 1.0
+(benign); the orange bar is the attack multiplier.
+
+| L1 D-cache miss | L1 I-cache miss | L2 miss |
+| :---: | :---: | :---: |
+| ![L1 D-cache miss](attack/report/figs/fig06_l1d_miss.png) | ![L1 I-cache miss](attack/report/figs/fig07_l1i_miss.png) | ![L2 miss](attack/report/figs/fig08_l2_miss.png) |
+| **L2 tag access** | **ROB full events** | **ROB reads** |
+| ![L2 tag access](attack/report/figs/fig09_l2_tag.png) | ![ROB full events](attack/report/figs/fig10_rob_full.png) | ![ROB reads](attack/report/figs/fig11_rob_reads.png) |
+| **ROB writes** | **Branch mispredict** | **Squashed instr.** |
+| ![ROB writes](attack/report/figs/fig12_rob_writes.png) | ![Branch mispredict](attack/report/figs/fig13_branch_mispred.png) | ![Squashed instr.](attack/report/figs/fig14_squashed.png) |
+| **IQ full events** | **Memory order viol.** | **LQ full events** |
+| ![IQ full events](attack/report/figs/fig15_iq_full.png) | ![Memory order viol.](attack/report/figs/fig16_memorder.png) | ![LQ full events](attack/report/figs/fig17_lq_full.png) |
+
 ---
 
 ## Our reproduction
