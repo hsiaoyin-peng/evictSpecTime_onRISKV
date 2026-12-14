@@ -41,15 +41,18 @@ and victim — which SE structurally cannot provide. Motivates FS mode.
 
 ### F1 — Full-system boot (Stage 1) ✅
 **Goal:** boot RISC-V Ubuntu 24.04 to steady state under gem5.
+
 **Result:** OpenSBI v1.3.1 → Linux 6.8.12 → Ubuntu 24.04, auto-login as user
 `gem5`. Boots cleanly. `results/fs_boot/`.
 
 ### F2 — Binary injection pipeline (Stage 2) ✅
 **Goal:** run our own static RISC-V binary under the real OS without disk-image
 surgery, then exit cleanly.
+
 **Result:** base64-embed the ELF into the after-boot script, `base64 -d` it in
 guest, `chmod +x`, run, capture stdout, clean 3-handler exit (kernel-booted →
 switch-to-O3 → script-done). Works end-to-end.
+
 **Issues hit & fixed along the way:**
 - *Single-core kernel panic* → the 6.8.12 image needs **≥2 HARTs**; `--cores`
   default set to 2.
@@ -60,6 +63,7 @@ switch-to-O3 → script-done). Works end-to-end.
 
 ### F3 — User-mode primitive probe (`fs_probe.c`) ✅ (finding)
 **Goal:** determine which attack primitives the real kernel permits in user mode.
+
 **Result:**
 - `rdtime` → **OK**
 - `cbo.flush` / `cbo.clean` / `cbo.inval` → **OK** (Zicbom usable from userspace)
@@ -69,25 +73,30 @@ switch-to-O3 → script-done). Works end-to-end.
 ### F4 — perf_event cycle-counter probe (`fs_perf_probe.c`) ✅ (finding)
 **Goal:** can `rdcycle` be enabled via `perf_event_open(CPU_CYCLES)+mmap` (the
 RISC-V 6.x user-access path)?
+
 **Result:** `perf_event_open` fails **EINVAL** — this gem5 RISC-V config has
 **no PMU** (OpenSBI: `MHPM Count: 0`). So `rdcycle` is unavailable to userspace
 and cannot be enabled without root or a gem5 rebuild. `results/fs_perfprobe/`.
+
 **Consequence:** FS-mode timing must use `rdtime` (the only user-legal timer).
 
 ### F5 — rdtime resolution + ATOMIC→O3 switch (`fs_flush_rdtime.c`) ✅
 **Goal:** (a) does the switchable ATOMIC→O3 boot work; (b) is `rdtime` fine
 enough to see the eviction signal under O3?
+
 **Result:**
 - ATOMIC→O3 switch validated (binary runs out-of-order on O3 after boot).
 - `rdtime` overhead (back-to-back) = **0.78** ticks; **HIT load = 1.38**,
   flushed **MISS load = 6.84**, **signal = 5 ticks**. Clean separation well above
   the noise floor. `results/fs_rdtime/`.
+
 **Conclusion:** FS attack can be built entirely on `rdtime` + `cbo.flush` — no
 PMU, no `rdcycle`, no root required.
 
 ### F6 — FS Evict+Time baseline (`fs_evict_time.c`, trials=800, priv-L2) ✅
 **Goal:** port Evict+Time to the FS `rdtime` timer and attempt key recovery
 under the real OS.
+
 **Result:** in-line group (p0∈0..15, colliding with flushed Te0 line 0) mean
 **25103** vs rest **24790** → **Δ = +1.26%**, correct direction (collisions
 slower). But noisy: p0=1,13,14 rank among slowest (3rd/7th/8th of 256), while
@@ -98,10 +107,12 @@ out-of-order core because OoO/speculation hides the single-access miss.
 
 ### F7 — FS Evict+Spec+Time, single-process MSHR gadget (`fs_evict_spec_time.c`, K=128, trials=800) ⚠️ Negative
 **Goal:** test whether the MSHR-contention gadget amplifies the bias under FS.
+
 **Result:** in-line Δ = **+0.54%** — *worse* than the +1.26% baseline. The
 gadget's own ~75,000-tick latency (K=128 miss loads) dominates and varies,
 burying the per-byte signal; collision bytes scattered (p0=10,1 at top but most
 at the bottom). `results/fs_est/`.
+
 **Interpretation:** confirms the SE negative result now under the real OS —
 **in-thread** contention adds its own variance and does not help. The paper's
 amplification requires a *separate* attacker and victim with genuine cross-core
