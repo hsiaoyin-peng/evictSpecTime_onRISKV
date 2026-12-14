@@ -41,6 +41,7 @@ and victim — which SE structurally cannot provide. Motivates FS mode.
 
 ### F1 — Full-system boot (Stage 1) ✅
 **Goal:** boot RISC-V Ubuntu 24.04 to steady state under gem5.
+
 **Result:** OpenSBI v1.3.1 → Linux 6.8.12 → Ubuntu 24.04, auto-login as user
 `gem5`. Boots cleanly. `results/fs_boot/`.
 
